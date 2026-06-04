@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ca">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard Incidències Municipals</title>
+
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.datatables.net/1.13.8/css/jquery.dataTables.min.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+
+<style>
+body{background:#f5f7fa; font-family: system-ui, sans-serif;}
+.kpi{border-radius:12px;padding:20px;background:white;box-shadow:0 2px 8px rgba(0,0,0,.08); text-align: center;}
+#map{height:450px; width:100%; border-radius:12px;}
+.card{margin-bottom:20px; border-radius:12px; box-shadow:0 2px 8px rgba(0,0,0,.08);}
+#loading-status{background: #e0f2fe; color: #0369a1; padding: 15px; border-radius: 8px; margin-bottom: 20px; font-weight: bold;}
+</style>
+</head>
+<body>
+
+<div class="container-fluid p-4">
+
+<h2>Dashboard d'Incidències Municipals</h2>
+
+<div id="loading-status">Connectant amb les dades de Google Sheets...</div>
+
+<div class="row mb-3">
+<div class="col-md-3"><div class="kpi"><h6>Total Incidències</h6><h2 id="kpiTotal">0</h2></div></div>
+<div class="col-md-3"><div class="kpi"><h6>Obertes</h6><h2 id="kpiOpen">0</h2></div></div>
+<div class="col-md-3"><div class="kpi"><h6>En procés</h6><h2 id="kpiProcess">0</h2></div></div>
+<div class="col-md-3"><div class="kpi"><h6>Tancades</h6><h2 id="kpiClosed">0</h2></div></div>
+</div>
+
+<div class="row">
+<div class="col-md-6">
+<div class="card">
+<div class="card-body">
+<h5>Incidències per Categoria / Tipus</h5>
+<canvas id="catChart"></canvas>
+</div>
+</div>
+</div>
+
+<div class="col-md-6">
+<div class="card">
+<div class="card-body">
+<h5>Estat de les Incidències</h5>
+<canvas id="statusChart"></canvas>
+</div>
+</div>
+</div>
+</div>
+
+<div class="card">
+<div class="card-body">
+<h5>Mapa de Localització</h5>
+<div id="map"></div>
+</div>
+</div>
+
+<div class="card">
+<div class="card-body">
+<h5>Detall de la Base de Dades</h5>
+<table id="tbl" class="display" style="width:100%"></table>
+</div>
+</div>
+
+</div>
+
+<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.datatables.net/1.13.8/js/jquery.dataTables.min.js"></script>
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<script>
+const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTnitpDUYwuxg5YgE1sHDjtqAPtMcOKNTt9s49yBeVHA5Gm2WY23vDUBOTsM2z8B7Lg8ppLFbAnujTQ/pub?gid=416931968&single=true&output=csv";
+
+let map = L.map('map').setView([41.22, 1.53], 12);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+
+$(document).ready(function() {
+    Papa.parse(CSV_URL, {
+        download: true,
+        header: true,
+        skipEmptyLines: 'greedy',
+        complete: function(res) {
+            let data = res.data;
+            if (!data || data.length === 0) return;
+
+            const columnes = Object.keys(data[0]);
+            const statusField = columnes.find(c => c.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").includes("estat")) || columnes[0];
+            const catField = columnes.find(c => c.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").includes("categoria") || c.toLowerCase().includes("tipus")) || columnes[0];
+            const latField = columnes.find(c => c.toLowerCase() === "y" || c.toLowerCase().includes("lat"));
+            const lonField = columnes.find(c => c.toLowerCase() === "x" || c.toLowerCase().includes("lon") || c.toLowerCase().includes("long"));
+
+            // 1. KPIs
+            document.getElementById("kpiTotal").innerText = data.length;
+            document.getElementById("kpiOpen").innerText = data.filter(r => String(r[statusField]||'').toLowerCase().includes('obert')).length;
+            document.getElementById("kpiProcess").innerText = data.filter(r => String(r[statusField]||'').toLowerCase().includes('proc') || String(r[statusField]||'').toLowerCase().includes('curs')).length;
+            document.getElementById("kpiClosed").innerText = data.filter(r => String(r[statusField]||'').toLowerCase().includes('tanc') || String(r[statusField]||'').toLowerCase().includes('resol')).length;
+
+            // 2. Gràfic Barres
+            let cats = {};
+            data.forEach(r => { let c = r[catField] || "No informat"; if(c.trim() !== "") cats[c] = (cats[c] || 0) + 1; });
+            new Chart(document.getElementById('catChart'), {
+                type: 'bar',
+                data: { labels: Object.keys(cats), datasets: [{ data: Object.values(cats), backgroundColor: '#3b82f6', borderRadius: 6 }] },
+                options: { plugins: { legend: { display: false } } }
+            });
+
+            // 3. Gràfic Circular
+            let states = {};
+            data.forEach(r => { let s = r[statusField] || "Desconegut"; if(s.trim() !== "") states[s] = (states[s] || 0) + 1; });
+            new Chart(document.getElementById('statusChart'), {
+                type: 'pie',
+                data: { labels: Object.keys(states), datasets: [{ data: Object.values(states), backgroundColor: ['#f87171', '#fbbf24', '#34d399', '#a78bfa', '#60a5fa'] }] }
+            });
+
+            // 4. Mapa
+            let markersBounds = [];
+            data.forEach(r => {
+                let lat = parseFloat(String(r[latField] || '').replace(',', '.').trim());
+                let lon = parseFloat(String(r[lonField] || '').replace(',', '.').trim());
+                if (!isNaN(lat) && !isNaN(lon) && lat !== 0 && lon !== 0) {
+                    let marker = L.marker([lat, lon]).addTo(map);
+                    markersBounds.push([lat, lon]);
+                    let titolPopup = r["Descripció"] || r["Títol"] || r[catField] || "Incidència";
+                    marker.bindPopup(`<b>${titolPopup}</b><br>Estat: ${r[statusField] || 'No definit'}`);
+                }
+            });
+            if (markersBounds.length > 0) map.fitBounds(markersBounds);
+
+            // 5. Taula
+            $('#tbl').DataTable({
+                data: data,
+                columns: columnes.map(c => ({ title: c, data: c, defaultContent: "-" })),
+                pageLength: 10,
+                language: { url: 'https://cdn.datatables.net/plug-ins/1.13.8/i18n/ca.json' },
+                destroy: true
+            });
+
+            document.getElementById("loading-status").style.display = "none";
+        }
+    });
+});
+</script>
+</body>
+</html>
